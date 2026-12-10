@@ -1,0 +1,152 @@
+name: rag-knowledge-assistant
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  opensearch:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.opensearch
+    environment:
+      discovery.type: single-node
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - curl -fsS http://localhost:9200/_cluster/health || exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  localstack:
+    image: localstack/localstack:2026.11.1
+    environment:
+      SERVICES: s3
+      DEBUG: "0"
+      PERSISTENCE: "1"
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN}
+    ports:
+      - "127.0.0.1:4566:4566"
+    volumes:
+      - localstack_data:/var/lib/localstack
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - awslocal s3 ls >/dev/null 2>&1
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  management-api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    command: uvicorn backend.management_api.main:app --host 0.0.0.0 --port 8000 --reload
+    env_file:
+      - ../.env
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - ../backend:/app/backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+
+  search-api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    command: uvicorn backend.search_api.main:app --host 0.0.0.0 --port 8000 --reload
+    env_file:
+      - ../.env
+    ports:
+      - "127.0.0.1:8002:8000"
+    volumes:
+      - ../backend:/app/backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+
+  generation-api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    command: uvicorn backend.generation_api.main:app --host 0.0.0.0 --port 8000 --reload
+    env_file:
+      - ../.env
+    ports:
+      - "127.0.0.1:8003:8000"
+    volumes:
+      - ../backend:/app/backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    command: python -m backend.worker.main
+    env_file:
+      - ../.env
+    volumes:
+      - ../backend:/app/backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend
+    ports:
+      - "127.0.0.1:5173:5173"
+    volumes:
+      - ../frontend:/app
+      - frontend_node_modules:/app/node_modules
+    depends_on:
+      - management-api
+      - search-api
+      - generation-api
+
+volumes:
+  postgres_data:
+  opensearch_data:
+  localstack_data:
+  frontend_node_modules:

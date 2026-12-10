@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+psycopg[binary]
+boto3
+opensearch-py
+openai
+python-multipart
+pydantic-settings
