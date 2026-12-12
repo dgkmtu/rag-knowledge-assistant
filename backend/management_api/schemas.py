@@ -50,3 +50,8 @@ class IndexingJobResponse(BaseModel):
 	started_at: datetime | None
 	finished_at: datetime | None
 	updated_at: datetime
+
+class DocumentUpdateRequest(BaseModel):
+	name: str | None = None
+	category: str | None = None
+	document_type: str | None = None

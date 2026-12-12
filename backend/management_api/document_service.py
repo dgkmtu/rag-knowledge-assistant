@@ -2,6 +2,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import psycopg
+from psycopg import sql
 
 from backend.common.config import get_settings
 from backend.common.db import get_connection
@@ -76,34 +77,7 @@ def register_document(
 			400, "Document name is required"
 		)
 
-	file_type = Path(file_name).suffix.lower().lstrip(".")
-
-	if file_type not in {"txt", "md"}:
-		raise DocumentRegistrationError(
-			400, "Unsupported file type"
-		)
-
-	if not content:
-		raise DocumentRegistrationError(
-			400, "File is empty"
-		)
-
-	if len(content) > settings.max_document_bytes:
-		raise DocumentRegistrationError(
-			413, "File size exceeds limit"
-		)
-
-	try:
-		text = content.decode("utf-8")
-	except UnicodeDecodeError:
-		raise DocumentRegistrationError(
-			400, "File must be UTF-8"
-		)
-
-	if not text.strip():
-		raise DocumentRegistrationError(
-			400, "File contains no text"
-		)
+	file_type = validate_document_file(file_name, content)
 
 	# 2. ユーザー・権限確認
 	with get_connection() as conn:
@@ -421,3 +395,398 @@ def get_indexing_job(
 			)
 
 		return job
+
+def update_document(
+	user_id: UUID,
+	document_id: UUID,
+	updates: dict
+) -> dict:
+
+	if not updates:
+		raise DocumentRegistrationError(
+			400, "No fields to update"
+		)
+
+	# 文書名の検証
+	if "name" in updates:
+		name = updates["name"]
+
+		if name is None or not name.strip():
+			raise DocumentRegistrationError(
+				400, "Document name is required"
+			)
+
+		updates["name"] = name.strip()
+
+	# 更新可能な項目の制限
+	allowed_fields = {
+		"name",
+		"category",
+		"document_type"
+	}
+
+	if not set(updates).issubset(allowed_fields):
+		raise DocumentRegistrationError(
+			400, "Invalid update fields"
+		)
+
+	with get_connection() as conn:
+		require_admin(conn, user_id)
+
+		# 指定された項目のみUPDATE対象とする
+		assignments = [
+			sql.SQL("{} = %s").format(
+				sql.Identifier(field)
+			)
+			for field in updates
+		]
+
+		assignments.append(
+			sql.SQL("updated_at = NOW()")
+		)
+
+		query = sql.SQL("""
+			UPDATE documents
+			SET {}
+			WHERE document_id = %s
+				AND deleted_at IS NULL
+			RETURNING document_id
+		""").format(
+			sql.SQL(", ").join(assignments)
+		)
+
+		updated = conn.execute(
+			query,
+			(*updates.values(), document_id),
+		).fetchone()
+
+		if not updated:
+			raise DocumentRegistrationError(
+				404, "Document not found"
+			)
+
+		# 更新後の文書情報を取得
+		document = conn.execute(
+			DOCUMENT_SELECT_SQL + """
+			WHERE d.document_id = %s
+				AND d.deleted_at IS NULL
+			""",
+			(document_id,),
+		).fetchone()
+
+	logger.info(
+		"Document attributes updated: document_id=%s",
+		document_id,
+	)
+
+	return document
+
+def validate_document_file(
+	file_name: str,
+	content: bytes,
+) -> str:
+	settings = get_settings()
+
+	file_type = Path(file_name).suffix.lower().lstrip(".")
+
+	if file_type not in {"txt", "md"}:
+		raise DocumentRegistrationError(
+			400, "Unsupported file type"
+		)
+
+	if not content:
+		raise DocumentRegistrationError(
+			400, "File is empty"
+		)
+
+	if len(content) > settings.max_document_bytes:
+		raise DocumentRegistrationError(
+			413, "File size exceeds limit"
+		)
+
+	try:
+		text = content.decode("utf-8")
+	except UnicodeDecodeError:
+		raise DocumentRegistrationError(
+			400, "File must be UTF-8"
+		)
+
+	if not text.strip():
+		raise DocumentRegistrationError(
+			400, "File contains no text"
+		)
+
+	return file_type
+
+def require_document_available(
+	conn,
+	document_id: UUID,
+	lock: bool = False
+) -> None:
+	query = """
+		SELECT document_id
+		FROM documents
+		WHERE document_id = %s
+			AND deleted_at IS NULL
+	"""
+
+	if lock:
+		query += " FOR UPDATE"
+
+	document = conn.execute(
+		query,
+		(document_id,),
+	).fetchone()
+
+	if not document:
+		raise DocumentRegistrationError(
+			404, "Document not found"
+		)
+
+	job = conn.execute(
+		"""
+		SELECT j.job_id
+		FROM indexing_jobs j
+		JOIN document_versions v
+			ON j.version_id = v.version_id
+		WHERE v.document_id = %s
+			AND j.status IN ('PENDING', 'RUNNING')
+		LIMIT 1
+		""",
+		(document_id,),
+	).fetchone()
+
+	if job:
+		raise DocumentRegistrationError(
+			409, "Indexing job already in progress"
+		)
+
+def register_document_version(
+	user_id: UUID,
+	document_id: UUID,
+	file_name: str,
+	content: bytes,
+) -> dict:
+	# 1. 入力値検証
+	file_type = validate_document_file(
+		file_name, content
+	)
+
+	# 2. 権限・文書・既存ジョブの事前確認
+	with get_connection() as conn:
+		require_admin(conn, user_id)
+
+		require_document_available(
+			conn,
+			document_id,
+			lock = False
+		)
+
+	# ID採番
+	version_id = uuid4()
+	job_id = uuid4()
+
+	s3_key = (
+		f"documents/{document_id}/"
+		f"versions/{version_id}/source.{file_type}"
+	)
+
+	result = {
+		"document_id": document_id,
+		"version_id": version_id,
+		"job_id": job_id,
+		"status": "PENDING",
+	}
+
+	# 4. S3への保存
+	try:
+		put_file(
+			key = s3_key,
+			content = content,
+			content_type = "text/plain; charset=utf-8",
+		)
+
+	except Exception as error:
+		logger.error(
+			"S3 upload failed: key=%s error=%s",
+			s3_key,
+			type(error).__name__,
+		)
+
+		raise DocumentRegistrationError(
+			503, "File upload failed"
+		) from error
+
+	# 5. DB登録 (最大2回)
+	for attempt in range(1, 3):
+		commit_started = False
+
+		try:
+			with get_connection() as conn:
+				# 行ロック取得・既存ジョブの再確認
+				require_document_available(
+					conn,
+					document_id,
+					lock = True
+				)
+
+				# 次のバージョン番号を取得
+				row = conn.execute(
+					"""
+					SELECT
+						COALESCE(MAX(version_no), 0) + 1
+							AS next_version_no
+					FROM document_versions
+					WHERE document_id = %s
+					""",
+					(document_id,),
+				).fetchone()
+
+				version_no = row["next_version_no"]
+
+				# バージョン登録
+				conn.execute(
+					"""
+					INSERT INTO document_versions (
+						version_id,
+						document_id,
+						version_no,
+						file_name,
+						file_type,
+						s3_key,
+						file_size,
+						status,
+						created_by
+					)
+					VALUES (
+						%s, %s, %s, %s, %s,
+						%s, %s, 'PENDING', %s
+					)
+					""",
+					(
+						version_id,
+						document_id,
+						version_no,
+						file_name,
+						file_type,
+						s3_key,
+						len(content),
+						user_id,
+					),
+				)
+
+				# ジョブ登録
+				conn.execute(
+					"""
+					INSERT INTO indexing_jobs (
+						job_id,
+						version_id,
+						status,
+						attempt_count
+					)
+					VALUES (%s, %s, 'PENDING', 0)
+					""",
+					(job_id, version_id),
+				)
+
+				# 文書の更新日時を変更
+				conn.execute(
+					"""
+					UPDATE documents
+					SET updated_at = NOW()
+					WHERE document_id = %s
+					""",
+					(document_id,),
+				)
+
+				commit_started = True
+
+			logger.info(
+				"Document version registered: "
+				"document_id=%s version_id=%s "
+				"version_no=%s job_id=%s",
+				document_id,
+				version_id,
+				version_no,
+				job_id,
+			)
+
+			return result
+
+		except Exception as error:
+			sqlstate = getattr(error, "sqlstate", None)
+
+			# コミット結果が不明な場合の確認
+			if (
+				commit_started
+				and sqlstate not in {"40001", "40P01"}
+				and not isinstance(
+					error, psycopg.IntegrityError
+				)
+			):
+				try:
+					with get_connection() as conn:
+						registered = conn.execute(
+							"""
+							SELECT job_id
+							FROM indexing_jobs
+							WHERE job_id = %s
+								AND version_id = %s
+							""",
+							(job_id, version_id),
+						).fetchone()
+
+					if registered:
+						pass
+
+				except Exception:
+					pass
+
+				logger.error(
+					"DB commit outcome unknown: "
+					"document_id=%s job_id=%s key=%s",
+					document_id,
+					job_id,
+					s3_key,
+				)
+
+				raise DocumentRegistrationError(
+					503, "Registration outcome unknown"
+				) from error
+
+			# 一時的なDBエラーの場合はリトライ
+			if attempt == 1 and is_retryable_db_error(error):
+				logger.warning(
+					"Retrying version registration: "
+					"document_id=%s sqlstate=%s",
+					document_id,
+					sqlstate,
+				)
+				continue
+
+			# DB登録失敗が確定した場合の補償処理
+			try:
+				delete_file(s3_key)
+
+			except Exception:
+				logger.error(
+					"S3 cleanup failed: key=%s",
+					s3_key,
+				)
+
+			# 404・409などの業務エラーはそのまま返却
+			if isinstance(error, DocumentRegistrationError):
+				raise
+
+			logger.error(
+				"Version registration failed: "
+				"document_id=%s sqlstate=%s",
+				document_id,
+				sqlstate,
+			)
+
+			raise DocumentRegistrationError(
+				503, "Version registration failed"
+			) from error
+
+	raise RuntimeError("Unexpected registration state")

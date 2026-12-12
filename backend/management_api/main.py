@@ -15,6 +15,7 @@ from backend.management_api.schemas import (
 	DocumentResponse,
 	DocumentVersionResponse,
 	IndexingJobResponse,
+	DocumentUpdateRequest,
 )
 from backend.management_api.document_service import (
 	DocumentRegistrationError,
@@ -23,6 +24,8 @@ from backend.management_api.document_service import (
 	get_document,
 	list_document_versions,
 	get_indexing_job,
+	update_document,
+	register_document_version,
 )
 
 app = FastAPI(title="Management API")
@@ -124,3 +127,58 @@ def read_indexing_job(
 			status_code = error.status_code,
 			detail= str(error),
 		) from error
+
+@app.patch(
+	"/documents/{document_id}",
+	response_model=DocumentResponse
+)
+def patch_document(
+	document_id: UUID,
+	request: DocumentUpdateRequest,
+	user_id: UUID = Query(...),
+):
+	try:
+		return update_document(
+		user_id = user_id,
+		document_id = document_id,
+		updates = request.model_dump(
+			exclude_unset=True
+			),
+		)
+
+	except DocumentRegistrationError as error:
+		raise HTTPException(
+			status_code = error.status_code,
+			detail = str(error),
+		) from error
+
+@app.post(
+	"/documents/{document_id}/versions",
+	response_model=DocumentRegistrationResponse,
+	status_code=202,
+)
+def create_document_version(
+	document_id: UUID,
+	user_id: UUID = Form(...),
+	file: UploadFile = File(...),
+):
+	settings = get_settings()
+
+	content = file.file.read(
+		settings.max_document_bytes + 1
+	)
+
+	try:
+		return register_document_version(
+			user_id=user_id,
+			document_id=document_id,
+			file_name=file.filename or "",
+			content=content
+		)
+
+	except DocumentRegistrationError as error:
+		raise HTTPException(
+			status_code=error.status_code,
+			detail=str(error),
+		) from error
+
