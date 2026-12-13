@@ -7,6 +7,7 @@ from fastapi import (
 	HTTPException,
 	Query,
 	UploadFile,
+	Response,
 )
 
 from backend.common.config import get_settings
@@ -26,6 +27,7 @@ from backend.management_api.document_service import (
 	get_indexing_job,
 	update_document,
 	register_document_version,
+	delete_document,
 )
 
 app = FastAPI(title="Management API")
@@ -175,6 +177,29 @@ def create_document_version(
 			file_name=file.filename or "",
 			content=content
 		)
+
+	except DocumentRegistrationError as error:
+		raise HTTPException(
+			status_code=error.status_code,
+			detail=str(error),
+		) from error
+
+@app.delete(
+	"/documents/{document_id}",
+	status_code=204,
+	response_class=Response,
+)
+def remove_document(
+	document_id: UUID,
+	user_id: UUID = Query(...),
+):
+	try:
+		delete_document(
+			user_id=user_id,
+			document_id=document_id,
+		)
+
+		return Response(status_code=204)
 
 	except DocumentRegistrationError as error:
 		raise HTTPException(

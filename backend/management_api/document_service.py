@@ -8,6 +8,14 @@ from backend.common.config import get_settings
 from backend.common.db import get_connection
 from backend.common.logging import get_logger
 from backend.common.storage import put_file, delete_file
+from opensearchpy.exceptions import (
+	ConnectionError as OpenSearchConnectionError,
+	TransportError,
+)
+
+from backend.common.search_client import (
+	delete_document_chunks,
+)
 
 logger = get_logger(__name__)
 
@@ -790,3 +798,79 @@ def register_document_version(
 			) from error
 
 	raise RuntimeError("Unexpected registration state")
+
+def delete_document(
+	user_id: UUID,
+	document_id: UUID,
+) -> None:
+	# 1. DBトランザクション
+	with get_connection() as conn:
+		require_admin(conn, user_id)
+
+		# 行ロック取得・既存ジョブ確認
+		require_document_available(
+			conn,
+			document_id,
+			lock=True
+		)
+
+		# 文書の論理削除
+		conn.execute(
+			"""
+			UPDATE documents
+			SET
+				deleted_at = NOW(),
+				updated_at = NOW()
+			WHERE document_id = %s
+			""",
+			(document_id,),
+		)
+
+	# この時点でCOMMIT・行ロック解除
+	logger.info(
+		"Document logically deleted: document_id=%s",
+		document_id
+	)
+
+	# 2. OpenSearchのチャンク削除
+	for attempt in range(1, 3):
+		try:
+			delete_document_chunks(str(document_id))
+
+			logger.info(
+				"Document chunks deleted: document_id=%s",
+				document_id,
+			)
+
+			return
+
+		except Exception as error:
+			retryable = (
+				isinstance(
+					error,
+					(OpenSearchConnectionError, RuntimeError),
+				)
+				or (
+					isinstance(error, TransportError)
+					and error.status_code in {
+						429, 502, 503, 504
+					}
+				)
+			)
+
+			if attempt == 1 and retryable:
+				logger.warning(
+					"Retrying chunk deletion: document_id=%s",
+					document_id,
+				)
+				continue
+
+			logger.error(
+				"Chunk cleanup failed:"
+				"document_id=%s error=%s",
+				document_id,
+				type(error).__name__,
+			)
+
+			# 論理削除は完了しているため、APIとしては成功扱いとする
+			return

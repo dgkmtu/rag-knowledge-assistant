@@ -30,9 +30,13 @@ class Settings(BaseSettings):
 	openai_generation_model: str = "gpt-6-luna"
 	openai_embedding_model: str = "text-embedding-3-small"
 	embedding_dimensions: int = 1024
+	embedding_batch_size: int = 32
 
 	# Worker
 	worker_poll_interval_seconds: int = 10
+	worker_max_retries: int = 3
+	worker_retry_base_seconds: float = 1.0
+	worker_retry_max_seconds: float = 10.0
 
 	# Chunking
 	chunk_max_chars: int = 500

@@ -41,25 +41,17 @@ services:
       retries: 12
       start_period: 30s
 
-  localstack:
-    image: localstack/localstack:2026.11.1
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.55
+    command: ["mini", "-dir=/data"]
     environment:
-      SERVICES: s3
-      DEBUG: "0"
-      PERSISTENCE: "1"
-      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      S3_BUCKET: ${S3_BUCKET_NAME}
     ports:
-      - "127.0.0.1:4566:4566"
+      - "127.0.0.1:8333:8333"
     volumes:
-      - localstack_data:/var/lib/localstack
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - awslocal s3 ls >/dev/null 2>&1
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
+      - seaweedfs_data:/data
 
   management-api:
     build:
@@ -75,8 +67,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      localstack:
-        condition: service_healthy
+      seaweedfs:
+        condition: service_started
 
   search-api:
     build:
@@ -94,8 +86,8 @@ services:
         condition: service_healthy
       opensearch:
         condition: service_healthy
-      localstack:
-        condition: service_healthy
+      seaweedfs:
+        condition: service_started
 
   generation-api:
     build:
@@ -111,8 +103,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      localstack:
-        condition: service_healthy
+      seaweedfs:
+        condition: service_started
 
   worker:
     build:
@@ -128,8 +120,8 @@ services:
         condition: service_healthy
       opensearch:
         condition: service_healthy
-      localstack:
-        condition: service_healthy
+      seaweedfs:
+        condition: service_started
 
   frontend:
     build:
@@ -148,5 +140,5 @@ services:
 volumes:
   postgres_data:
   opensearch_data:
-  localstack_data:
+  seaweedfs_data:
   frontend_node_modules:
