@@ -1,5 +1,9 @@
 from backend.common.config import get_settings
 from backend.common.embedding import embed_texts
+from backend.common.retry import (
+	retry_operation,
+	is_retryable_embedding_error,
+)
 
 def embed_chunks(chunks: list[dict]) -> list[dict]:
 	settings = get_settings()
@@ -34,7 +38,11 @@ def embed_chunks(chunks: list[dict]) -> list[dict]:
 			texts.append(text)
 
 		# 3. Embeddingを一括生成
-		vectors = embed_texts(texts)
+		vectors = retry_operation(
+			operation=lambda: embed_texts(texts),
+			is_retryable=is_retryable_embedding_error,
+			operation_name=f"embed_chunks_batch_{start // batch_size + 1}",
+		)
 
 		# 4. 生成結果の検証
 		if len(vectors) != len(batch):

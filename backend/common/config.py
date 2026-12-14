@@ -42,6 +42,7 @@ class Settings(BaseSettings):
 	chunk_max_chars: int = 500
 
 	# Search
+	search_timeout_seconds: float = 5.0
 	search_candidate_size: int = 30
 	search_result_size: int = 3
 	rrf_k: int = 60

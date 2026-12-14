@@ -6,6 +6,10 @@ from functools import lru_cache
 from opensearchpy import OpenSearch
 
 from backend.common.config import get_settings
+from backend.common.retry import (
+	BulkIndexingError,
+	RETRYABLE_SEARCH_STATUS_CODES,
+)
 
 @lru_cache
 def get_search_client() -> OpenSearch:
@@ -22,7 +26,7 @@ def delete_document_chunks(document_id: str) -> None:
 	settings = get_settings()
 
 	response = get_search_client().delete_by_query(
-		index = settings.openserch_index,
+		index = settings.opensearch_index,
 		body = {
 			"query": {
 				"term": {
@@ -77,12 +81,21 @@ def index_document_chunks(
 		refresh=True,
 		raise_on_error=False,
 		raise_on_exception=True,
+		max_retries=0,
 	)
 
 	if errors or success_count != len(chunks):
-		raise RuntimeError(
-			f"Chunk indexing failed: "
-			f"{success_count}/{len(chunks)} succeeded"
+		retryable = (
+			success_count + len(errors) == len(chunks)
+			and is_retryable_bulk_failure(errors)
+		)
+
+		raise BulkIndexingError(
+			message=(
+				f"Chunk indexing failed: "
+				f"{success_count}/{len(chunks)} succeeded"
+			),
+			retryable=retryable,
 		)
 
 	return success_count
@@ -116,3 +129,132 @@ def delete_version_chunks(
 		)
 
 	return result["deleted"]
+
+# Bulk APIのエラー判定関数
+def is_retryable_bulk_failure(
+	errors: list[dict],
+) -> bool:
+	if not errors:
+		return False
+
+	for error in errors:
+		item = error.get("index", {})
+		status = item.get("status")
+
+		if status not in RETRYABLE_SEARCH_STATUS_CODES:
+			return False
+
+	return True
+
+# キーワード検索(BM25)
+def keyword_search(
+	query: str,
+	version_ids: list[UUID],
+	timeout: float | None = None,
+) -> list[dict]:
+	if not version_ids:
+		return []
+	
+	settings = get_settings()
+	client = get_search_client()
+	
+	request_options = {}
+	if timeout is not None:
+		request_options["timeout"] = timeout
+
+
+	response = client.search(
+		index=settings.opensearch_index,
+		body={
+			"size": settings.search_candidate_size,
+			"_source": ["chunk_id", "document_id", "version_id", "heading", "content"],
+			"query": {
+				"bool": {
+					"must": [
+						{
+							"multi_match": {
+								"query": query,
+								"fields": [
+									"heading",
+									"content",
+								],
+							}
+						}
+					],
+					"filter": [
+						{
+							"terms": {
+								"version_id": [
+									str(version_id)
+									for version_id in version_ids
+								]
+							}
+						}
+					],
+				}
+			}
+		},
+		**request_options
+	)
+
+	return [
+		{
+			**hit["_source"],
+			"score": hit["_score"],
+		}
+		for hit in response["hits"]["hits"]
+	]
+
+# OpenSearchのベクトル検索処理
+def vector_search(
+	query_vector: list[float],
+	version_ids: list[UUID],
+	timeout: float | None = None,
+) -> list[dict]:
+	if not version_ids:
+		return []
+
+	settings = get_settings()
+	client = get_search_client()
+
+	if len(query_vector) != settings.embedding_dimensions:
+		raise ValueError(
+			"Invalid embedding dimensions"
+		)
+
+	request_options = {}
+	if timeout is not None:
+		request_options["timeout"] = timeout
+
+	response = client.search(
+		index=settings.opensearch_index,
+		body={
+			"size": settings.search_candidate_size,
+			"_source": ["chunk_id", "document_id", "version_id", "heading", "content"],
+			"query": {
+				"knn": {
+					"embedding": {
+						"vector": query_vector,
+						"k": settings.search_candidate_size,
+						"filter": {
+							"terms": {
+								"version_id": [
+									str(version_id)
+									for version_id in version_ids
+								]
+							}
+						},
+					}
+				}
+			},
+		},
+		**request_options
+	)
+
+	return [
+		{
+			**hit["_source"],
+			"score": hit["_score"],
+		}
+		for hit in response["hits"]["hits"]
+	]

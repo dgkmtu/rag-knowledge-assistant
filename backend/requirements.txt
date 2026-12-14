@@ -6,3 +6,4 @@ opensearch-py
 openai
 python-multipart
 pydantic-settings
+httpx

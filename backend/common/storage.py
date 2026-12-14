@@ -17,6 +17,7 @@ def get_s3_client():
 			connect_timeout=5,
 			read_timeout=10,
 			s3={"addressing_style": "path"},
+			retries={"total_max_attempts": 1,}
 		),
 	)
 

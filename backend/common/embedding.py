@@ -14,13 +14,20 @@ def get_embedding_client() -> OpenAI:
 		max_retries=0,
 	)
 
-def embed_texts(texts: list[str]) -> list[list[float]]:
+def embed_texts(
+	texts: list[str],
+	timeout: float | None = None,
+) -> list[list[float]]:
 	if not texts:
 		return []
 
 	settings = get_settings()
+	client = get_embedding_client()
 
-	response = get_embedding_client().embeddings.create(
+	if timeout is not None:
+		client = client.with_options(timeout=timeout)
+
+	response = client.embeddings.create(
 		model=settings.openai_embedding_model,
 		input=texts,
 		dimensions=settings.embedding_dimensions,
@@ -34,5 +41,11 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
 		)
 	]
 
-def embed_text(text: str) -> list[float]:
-	return embed_texts([text])[0]
+def embed_text(
+	text: str,
+	timeout: float | None = None,
+) -> list[float]:
+	return embed_texts(
+		[text], 
+		timeout=timeout
+	)[0]
