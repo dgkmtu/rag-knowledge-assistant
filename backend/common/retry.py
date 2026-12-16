@@ -189,7 +189,8 @@ def retry_sync_operation(
     if deadline is not None:
         deadline.check()
 
-    try: return operation()
+    try: 
+        result =operation()
 
     except Exception as error:
         if deadline is not None:

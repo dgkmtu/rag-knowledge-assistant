@@ -36,3 +36,14 @@ class SearchResponse(BaseModel):
     search_type: SearchType
     elapsed_ms: int
     results: list[SearchResult]
+
+class DocumentContentResponse(BaseModel):
+    document_id: UUID
+    version_id: UUID
+    version_no: int
+    name: str
+    file_name: str
+    file_type: str
+    status: str
+    is_active: bool
+    content: str
