@@ -52,3 +52,29 @@ class FeedbackResponse(BaseModel):
 
     generation_id: UUID
     feedback: FeedbackType
+
+class LLMGenerationOutput(BaseModel):
+
+    answer: str
+    references: list
+    missing_information: list[str]
+
+    @field_validator("answer")
+    @classmethod
+    def validate_answer(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Answer must not be empty")
+
+        return value.strip()
+
+class GenerationResponse(BaseModel):
+
+    generation_id: UUID
+    search_id: UUID
+    answer: str
+    references: list[GenerationReference]
+    missing_information: list[str]
+    warnings: list[str] = Field(
+        default_factory=list
+    )
+    elapsed_ms: int

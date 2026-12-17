@@ -131,8 +131,8 @@ def is_retryable_s3_error(error: Exception) -> bool:
 
     return False
 
-# Embeddingのエラー判定
-def is_retryable_embedding_error(
+# OpenAI接続のエラー判定
+def is_retryable_openai_error(
     error: Exception,
 ) -> bool:
     if isinstance(error, APIConnectionError):
@@ -148,6 +148,12 @@ def is_retryable_embedding_error(
         )
 
     return False
+
+# Embeddingのエラー判定
+def is_retryable_embedding_error(
+    error: Exception,
+) -> bool:
+    return is_retryable_openai_error(error)
 
 # OpenSearchのエラー判定
 class BulkIndexingError(RuntimeError):

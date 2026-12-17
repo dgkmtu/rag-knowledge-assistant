@@ -31,6 +31,7 @@ class Settings(BaseSettings):
 	openai_embedding_model: str = "text-embedding-3-small"
 	embedding_dimensions: int = 1024
 	embedding_batch_size: int = 32
+	generation_timeout_seconds: float = 30.0
 
 	# Worker
 	worker_poll_interval_seconds: int = 10

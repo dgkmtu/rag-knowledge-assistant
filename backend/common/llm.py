@@ -17,10 +17,16 @@ def get_llm_client() -> OpenAI:
 def generate_text(
 	instructions: str,
 	prompt: str,
+	timeout: float | None = None,
 ) -> str:
 	settings = get_settings()
+	client = get_llm_client()
+	if timeout is not None:
+		client = client.with_options(
+			timeout=timeout,
+		)
 
-	response = get_llm_client().responses.create(
+	response = client.responses.create(
 		model=settings.openai_generation_model,
 		instructions=instructions,
 		input=prompt,
