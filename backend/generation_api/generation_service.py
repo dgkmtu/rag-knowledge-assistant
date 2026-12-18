@@ -22,6 +22,8 @@ from backend.generation_api.prompts import GENERATION_INSTRUCTIONS, build_genera
 from backend.generation_api.schemas import (
     GenerationRequest,
     GenerationResponse,
+    FeedbackRequest,
+    FeedbackResponse,
 )
 
 logger = get_logger(__name__)
@@ -434,6 +436,74 @@ def execute_generation(
         missing_information=output.missing_information,
         warnings=warnings,
         elapsed_ms=elapsed_ms,
+    )
+
+    deadline.check()
+
+    return response
+
+def update_feedback(
+    generation_id: UUID,
+    request: FeedbackRequest,
+) -> FeedbackResponse:
+
+    settings = get_settings()
+    deadline = Deadline(
+        settings.feedback_timeout_seconds
+    )
+
+    with get_connection(deadline=deadline) as conn:
+
+        # ユーザーの存在・権限確認
+        user = conn.execute(
+            """
+            SELECT role
+            FROM users
+            WHERE user_id = %s
+            """,
+            (request.user_id,),
+        ).fetchone()
+
+        if user is None or user["role"] not in (
+            "OPERATOR",
+            "ADMIN",
+        ):
+            raise GenerationServiceError(
+                status_code=403,
+                message="Feedback permission denied",
+            )
+
+        # 所有者を確認しながらフィードバックを更新
+        record = conn.execute(
+            """
+            UPDATE generation_histories AS g
+            SET
+                feedback = %s,
+                feedback_updated_at = NOW()
+            FROM search_histories AS s
+            WHERE g.search_id = s.search_id
+              AND g.generation_id = %s
+              AND s.user_id = %s
+            RETURNING
+                g.generation_id,
+                g.feedback
+            """,
+            (
+                request.feedback,
+                generation_id,
+                request.user_id,
+            ),
+        ).fetchone()
+
+        if record is None:
+            raise GenerationServiceError(
+                status_code=404,
+                message="Generation history not found",
+            )
+
+    response = FeedbackResponse(
+        generation_id=record["generation_id"],
+        feedback=record["feedback"],
     )
 
     deadline.check()

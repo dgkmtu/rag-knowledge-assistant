@@ -52,6 +52,9 @@ class Settings(BaseSettings):
 	max_document_bytes: int = 102400
 	document_content_timeout_seconds: float = 5.0
 
+	# Feedback
+	feedback_timeout_seconds: float = 5.0
+
 @lru_cache
 def get_settings() -> Settings:
 	return Settings()

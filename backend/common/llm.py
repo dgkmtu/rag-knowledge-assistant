@@ -4,6 +4,9 @@ from openai import OpenAI
 
 from backend.common.config import get_settings
 
+class LLMResponseError(RuntimeError):
+    pass
+
 @lru_cache
 def get_llm_client() -> OpenAI:
 	settings = get_settings()
@@ -35,11 +38,11 @@ def generate_text(
 	)
 
 	if response.status != "completed":
-		raise RuntimeError(
+		raise LLMResponseError(
 			f"LLM response status: {response.status}"
 		)
 
 	if not response.output_text.strip():
-		raise RuntimeError("LLM returned empty text")
+		raise LLMResponseError("LLM returned empty text")
 
 	return response.output_text
